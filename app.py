@@ -23,8 +23,8 @@ from ingest import (
     search_similar_chunks,
     generate_answer,
 )
-import yaml
-from yaml.loader import SafeLoader
+import yaml  # type: ignore
+from yaml.loader import SafeLoader  # type: ignore
 import streamlit_authenticator as stauth
 
 load_dotenv()
@@ -175,6 +175,16 @@ if not st.session_state.get("authentication_status"):
     # login-screen markup never coexists with the main app's CSS/layout.
     if st.session_state.get("authentication_status"):
         st.rerun()
+
+    # If Google sent us back with a code but sign-in did not finish, the library
+    # renders no button and no error. Offer a way to start again.
+    if "code" in st.query_params:
+        with col2:
+            st.warning("Google sign-in did not finish.")
+            if st.button("Try signing in again"):
+                st.query_params.clear()
+                st.session_state.pop("GoogleModel.get_google_user_info", None)
+                st.rerun()
 
 auth_status = st.session_state.get("authentication_status")
 name = st.session_state.get("name")
