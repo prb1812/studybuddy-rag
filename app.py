@@ -1,12 +1,13 @@
 import streamlit as st
+from typing import Any
 import streamlit.components.v1 as components
 import os
+import re
 import uuid
 import time
 import pickle
 import faiss
 import html as html_lib          # for escaping raw chunk text
-from sentence_transformers import SentenceTransformer
 from groq import Groq
 from dotenv import load_dotenv
 
@@ -914,16 +915,16 @@ div[data-testid="stExpander"] summary { font-size: 12px !important; color: #6870
 
 
 # ── Session state ─────────────────────────────────────────────────────────────
-for k, v in {
+session_defaults: dict[str, Any] = {
     "session_id": username,        # tied to the logged-in user, not a random UUID
     "index": None,
     "chunks": [],          # list[dict]  {"text": ..., "source": ...}
     "pdf_names": [],       # ordered list of loaded filenames
     "conversation": [],
-    "model": None,
     "client": None,
     "last_active": time.time(),
-}.items():
+}
+for k, v in session_defaults.items():
     if k not in st.session_state:
         st.session_state[k] = v
 
@@ -932,19 +933,20 @@ IDLE_TIMEOUT_SECONDS = 30 * 60
 if time.time() - st.session_state.last_active > IDLE_TIMEOUT_SECONDS:
     for k in ["index", "chunks", "pdf_names", "conversation"]:
         st.session_state[k] = [] if isinstance(st.session_state[k], list) else None
-    st.warning("Session expired due to inactivity. Please log in again.")
-    st.stop()
+    authenticator.logout(location="unrendered", key="idle_logout")
+    st.session_state.clear()
+    st.rerun()
 st.session_state.last_active = time.time()
 
 @st.cache_resource(show_spinner=False)
 def load_embedding_model():
+    from sentence_transformers import SentenceTransformer  # pulls in torch, so import only when needed
     return SentenceTransformer("all-MiniLM-L6-v2")
 
 @st.cache_resource(show_spinner=False)
 def load_groq_client():
     return Groq(api_key=os.getenv("GROQ_API_KEY"))
 
-st.session_state.model = load_embedding_model()
 st.session_state.client = load_groq_client()
 
 # ── Per-user persistent storage ──────────────────────────────────────────────
@@ -994,8 +996,12 @@ if not st.session_state.get("_store_loaded"):
     st.session_state._store_loaded = True
 
 def render_bullets(raw: str) -> str:
+    raw = html_lib.escape(raw, quote=False)
+    raw = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", raw)
     lines = raw.strip().split("\n")
-    parts, in_code, code_buf = [], False, []
+    parts: list[str] = []
+    code_buf: list[str] = []
+    in_code = False
     for line in lines:
         s = line.strip()
         if s.startswith("```"):
@@ -1028,8 +1034,8 @@ def run_answer(question):
     with st.spinner("Generating answer…"):
         try:
             sources = search_similar_chunks(
-                question, st.session_state.model,
-                st.session_state.index, st.session_state.chunks, k=3,
+                question, load_embedding_model(),
+                st.session_state.index, st.session_state.chunks, k=5,
             )
             answer = generate_answer(
                 question,
@@ -1068,7 +1074,7 @@ def process_pdf(uploaded_file):
         slot.caption("⏳ Chunking & embedding…")
         raw_chunks = chunk_text(text)
         tagged_chunks = [{"text": c, "source": name} for c in raw_chunks]
-        embeddings = embed_chunks(raw_chunks, st.session_state.model)
+        embeddings = embed_chunks(raw_chunks, load_embedding_model())
 
         slot.caption("⏳ Building / merging index…")
         new_index = build_vector_store(embeddings)
@@ -1214,7 +1220,7 @@ with left:
             <div class="sb-file-card">
               <span style="font-size:18px;">✅</span>
               <div>
-                <div class="sb-file-name">{fname}</div>
+                <div class="sb-file-name">{html_lib.escape(fname)}</div>
                 <div class="sb-file-meta">{n_chunks} chunks</div>
               </div>
             </div>
@@ -1231,24 +1237,24 @@ with left:
         label_visibility="collapsed",
     )
 
-    new_files = [f for f in uploaded_files if f.name not in st.session_state.pdf_names]
+    new_files = [pdf for pdf in uploaded_files if pdf.name not in st.session_state.pdf_names]
 
     if new_files:
-        for f in new_files:
+        for pdf in new_files:
             st.markdown(f"""
             <div class="sb-file-card">
               <span style="font-size:18px;">📄</span>
               <div>
-                <div class="sb-file-name">{f.name}</div>
-                <div class="sb-file-meta">{f.size // 1024} KB · pending</div>
+                <div class="sb-file-name">{html_lib.escape(pdf.name)}</div>
+                <div class="sb-file-meta">{pdf.size // 1024} KB · pending</div>
               </div>
             </div>
             """, unsafe_allow_html=True)
 
         if st.button(f"Process {len(new_files)} PDF{'s' if len(new_files) > 1 else ''}"):
             any_ok = False
-            for f in new_files:
-                if process_pdf(f):
+            for pdf in new_files:
+                if process_pdf(pdf):
                     any_ok = True
             if any_ok:
                 st.rerun()
@@ -1295,7 +1301,7 @@ with right:
       <div class="chat-header-menu-slot"></div>
       <span style="font-size:17px;">💬</span>
       <span class="chat-header-title">Chat</span>
-      <span class="chat-header-sub">{sub_text}</span>
+      <span class="chat-header-sub">{html_lib.escape(sub_text)}</span>
     </div>
     """, unsafe_allow_html=True)
 
@@ -1315,7 +1321,7 @@ with right:
                 if i > 0:
                     st.markdown('<hr class="turn-sep">', unsafe_allow_html=True)
                 st.markdown(f"""
-                <div class="q-row"><div class="q-bubble">{turn['question']}</div></div>
+                <div class="q-row"><div class="q-bubble">{html_lib.escape(turn['question'])}</div></div>
                 <div class="q-meta">You</div>
                 """, unsafe_allow_html=True)
                 body = render_bullets(turn["answer"])

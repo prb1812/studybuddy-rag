@@ -4,19 +4,24 @@ import pypdf
 import puremagic
 import faiss
 import numpy as np
-from groq import Groq
 from dotenv import load_dotenv
-from langchain_text_splitters import RecursiveCharacterTextSplitter
-from sentence_transformers import SentenceTransformer
 
 MAX_FILE_SIZE_MB = 50
 MAX_PAGES = 1000
+# llama-3.3-70b-versatile was retired by Groq on 2026-08-16
+GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 
 def validate_file(filepath, allowed_types=("application/pdf", "text/plain")):
     """Check actual file content type, not just the extension."""
     try:
         detected_type = puremagic.from_file(filepath, mime=True)
     except puremagic.PureError:
+        # Fallback: puremagic can be too strict on very small/minimal files.
+        # Check for the standard PDF magic header directly.
+        with open(filepath, "rb") as f:
+            header = f.read(5)
+        if header == b"%PDF-":
+            return "application/pdf"
         raise ValueError("Rejected: could not determine file type — file may be empty or corrupt")
     if detected_type not in allowed_types:
         raise ValueError(f"Rejected: file is actually '{detected_type}', not allowed")
@@ -56,8 +61,9 @@ def clean_text(text):
     text = re.sub(r"\n{3,}", "\n\n", text)  # collapse 3+ blank lines into 2
     return text.strip()
 
-def chunk_text(text, chunk_size=1500, chunk_overlap=200):
+def chunk_text(text, chunk_size=900, chunk_overlap=150):
     """Split text into overlapping chunks for embedding/retrieval later."""
+    from langchain_text_splitters import RecursiveCharacterTextSplitter  # slow import, load on demand
     splitter = RecursiveCharacterTextSplitter(
         chunk_size=chunk_size,
         chunk_overlap=chunk_overlap,
@@ -136,8 +142,9 @@ def generate_answer(question, context_chunks, client):
 
     try:
         response = client.chat.completions.create(
-            model="llama-3.3-70b-versatile",
-            max_tokens=500,
+            model=GROQ_MODEL,
+            max_tokens=2000,  # this limit includes the model's reasoning tokens
+            reasoning_effort="low",
             messages=[
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_message}
@@ -150,6 +157,8 @@ def generate_answer(question, context_chunks, client):
 
 if __name__ == "__main__":
     filepath = "uploads/small.pdf"
+    from groq import Groq
+    from sentence_transformers import SentenceTransformer
     load_dotenv()
     client = Groq()
 
