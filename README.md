@@ -26,7 +26,7 @@ Python, Streamlit, PyMuPDF, LangChain text splitters, Sentence Transformers, FAI
 
 ## Setup
 
-You need Python 3.13, a [Groq API key](https://console.groq.com/keys).
+You need Python 3.13 and a [Groq API key](https://console.groq.com/keys).
 
 ```bash
 git clone https://github.com/prb1812/studybuddy-rag.git
@@ -51,7 +51,7 @@ Run the app:
 streamlit run app.py
 ```
 
-The first upload is slower because the embedding model has to load.
+The embedding model starts loading after the page appears, so an upload made right away may take longer. If `.env` has no valid Groq key, the app cannot answer questions.
 
 ## Deploying on Streamlit Community Cloud
 
@@ -67,14 +67,19 @@ The first upload is slower because the embedding model has to load.
 | `ingest.py` | PDF processing, search and answer generation |
 | `test_security.py` | Security checks |
 | `requirements.txt` | Dependencies |
+| `.streamlit/config.toml` | Turns off the Streamlit file watcher |
 
 ## Troubleshooting
 
 | Problem | What to try |
 |---|---|
 | `model_not_found` | Set `GROQ_MODEL` to a model currently listed by Groq |
-| Poor answers from older uploads | Clear all documents and upload them again |
+| `No module named 'torchvision'` in the terminal | Set `fileWatcherType = "none"` under `[server]` in `.streamlit/config.toml` |
+| Code changes do not show | Restart the app, since the file watcher is off |
+| Documents disappeared | Uploads are not saved after the session ends, so upload them again |
 
 ## Security
 
 Keep `.env`, API keys and other secrets out of Git.
+
+The app has no login, so anyone with the link can use it and your Groq quota.
