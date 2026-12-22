@@ -4,9 +4,6 @@ import streamlit.components.v1 as components
 import os
 import re
 import uuid
-import time
-import pickle
-import faiss
 import html as html_lib          # for escaping raw chunk text
 from groq import Groq
 from dotenv import load_dotenv
@@ -23,9 +20,6 @@ from ingest import (
     search_similar_chunks,
     generate_answer,
 )
-import yaml  # type: ignore
-from yaml.loader import SafeLoader  # type: ignore
-import streamlit_authenticator as stauth
 
 load_dotenv()
 
@@ -36,166 +30,6 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="collapsed",
 )
-
-# ── 2. Auth setup ────────────────────────────────────────────────────────────
-if os.path.exists("config.yaml"):
-    with open("config.yaml") as f:
-        config = yaml.load(f, Loader=SafeLoader)
-else:
-    # Cloud deployment: config.yaml is gitignored, so load it from Secrets instead
-    config = yaml.load(st.secrets["CONFIG_YAML"], Loader=SafeLoader)
-
-authenticator = stauth.Authenticate(
-    config["credentials"],
-    config["cookie"]["name"],
-    config["cookie"]["key"],
-    config["cookie"]["expiry_days"],
-)
-
-oauth2_config = {
-    "google": {
-        "client_id": os.getenv("GOOGLE_CLIENT_ID"),
-        "client_secret": os.getenv("GOOGLE_CLIENT_SECRET"),
-        "redirect_uri": os.getenv("GOOGLE_REDIRECT_URI"),
-    }
-}
-
-# ── 3. Login gate — Google OAuth only ───────────────────────────────────────
-if not st.session_state.get("authentication_status"):
-    st.markdown("""
-    <style>
-    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
-    *, *::before, *::after { box-sizing: border-box; }
-    html, body {
-        height: 100% !important;
-        margin: 0 !important;
-        padding: 0 !important;
-        font-family: 'Inter', sans-serif;
-        background: #f0f2f8;
-    }
-    #root, .stApp, [data-testid="stAppViewContainer"], [data-testid="stMain"],
-    [data-testid="stMainBlockContainer"] {
-        height: 100vh !important;
-        min-height: 100vh !important;
-        margin: 0 !important;
-        padding: 0 !important;
-    }
-    /* ── Fix: Streamlit's flex-column wrapper applies a 1rem gap between
-       children, which shows up as blank space above the login card ── */
-    [data-testid="stVerticalBlock"] {
-        gap: 0 !important;
-    }
-    [data-testid="stMainBlockContainer"] > div {
-        gap: 0 !important;
-    }
-    /* ── Fix: collapse Streamlit's internal top spacer instead of
-       stretching it to 100vh (was causing blank space above app) ── */
-    [data-testid="stAppViewBlockSpacer"] {
-        display: none !important;
-        height: 0 !important;
-        min-height: 0 !important;
-        max-height: 0 !important;
-        margin: 0 !important;
-        padding: 0 !important;
-    }
-    [data-testid="stMain"] > div,
-    [data-testid="stMainBlockContainer"] > div {
-        padding-top: 0 !important;
-        margin-top: 0 !important;
-    }
-    .stAppHeader, [data-testid="stHeader"],
-    #MainMenu, footer, header,
-    [data-testid="stToolbar"], [data-testid="stDecoration"],
-    [data-testid="stStatusWidget"] {
-        display: none !important;
-        height: 0 !important;
-        min-height: 0 !important;
-        margin: 0 !important;
-        padding: 0 !important;
-    }
-    .block-container, [data-testid="block-container"] {
-        padding: 0 !important;
-        margin: 0 !important;
-        max-width: 100% !important;
-        height: 100vh !important;
-        min-height: 100vh !important;
-        display: flex !important;
-        align-items: center !important;
-        justify-content: center !important;
-    }
-    .login-wrap {
-        max-width: 420px;
-        width: 100%;
-        background: #ffffff;
-        border: 1px solid #dde1f0;
-        border-radius: 14px;
-        padding: 36px 32px;
-        text-align: center;
-        margin: 0 auto 16px;
-    }
-    .login-icon { font-size: 40px; margin-bottom: 6px; }
-    .login-title { font-size: 22px; font-weight: 700; color: #1a2e6e; margin-bottom: 4px; }
-    .login-sub { font-size: 13px; color: #9098be; margin-bottom: 0; }
-    div[data-testid="stButton"] button {
-        background: #1a2e6e !important;
-        color: #fff !important;
-        border: none !important;
-        border-radius: 10px !important;
-        font-weight: 600 !important;
-        height: 46px !important;
-        width: 100% !important;
-    }
-    div[data-testid="stButton"] button:hover { background: #122060 !important; }
-    </style>
-    <div class="login-wrap">
-      <div class="login-icon">📖</div>
-      <div class="login-title">StudyBuddy</div>
-      <div class="login-sub">Sign in with Google to continue</div>
-    </div>
-    """, unsafe_allow_html=True)
-
-    col1, col2, col3 = st.columns([1, 1.2, 1])
-    with col2:
-        try:
-            authenticator.experimental_guest_login(
-                "Sign in with Google",
-                location="main",
-                provider="google",
-                oauth2=oauth2_config,
-                use_container_width=True,
-            )
-        except Exception as e:
-            import traceback
-            st.error(f"Google login error: {e}")
-            print("=" * 60)
-            traceback.print_exc()
-            print("=" * 60)
-
-    # If login just succeeded during this run, force a full rerun so the
-    # login-screen markup never coexists with the main app's CSS/layout.
-    if st.session_state.get("authentication_status"):
-        st.rerun()
-
-    # If Google sent us back with a code but sign-in did not finish, the library
-    # renders no button and no error. Offer a way to start again.
-    if "code" in st.query_params:
-        with col2:
-            st.warning("Google sign-in did not finish.")
-            if st.button("Try signing in again"):
-                st.query_params.clear()
-                st.session_state.pop("GoogleModel.get_google_user_info", None)
-                st.rerun()
-
-auth_status = st.session_state.get("authentication_status")
-name = st.session_state.get("name")
-username = st.session_state.get("username")
-
-if auth_status is False:
-    st.stop()
-elif auth_status is None:
-    st.stop()
-
-# auth_status is True past this point — user is logged in
 
 st.markdown("""
 <style>
@@ -926,27 +760,17 @@ div[data-testid="stExpander"] summary { font-size: 12px !important; color: #6870
 
 # ── Session state ─────────────────────────────────────────────────────────────
 session_defaults: dict[str, Any] = {
-    "session_id": username,        # tied to the logged-in user, not a random UUID
+    "session_id": uuid.uuid4().hex,  # private to this browser tab
     "index": None,
     "chunks": [],          # list[dict]  {"text": ..., "source": ...}
     "pdf_names": [],       # ordered list of loaded filenames
     "conversation": [],
     "client": None,
-    "last_active": time.time(),
 }
 for k, v in session_defaults.items():
     if k not in st.session_state:
         st.session_state[k] = v
 
-# ── Idle timeout check ──────────────────────────────────────────────────────
-IDLE_TIMEOUT_SECONDS = 30 * 60
-if time.time() - st.session_state.last_active > IDLE_TIMEOUT_SECONDS:
-    for k in ["index", "chunks", "pdf_names", "conversation"]:
-        st.session_state[k] = [] if isinstance(st.session_state[k], list) else None
-    authenticator.logout(location="unrendered", key="idle_logout")
-    st.session_state.clear()
-    st.rerun()
-st.session_state.last_active = time.time()
 
 @st.cache_resource(show_spinner=False)
 def load_embedding_model():
@@ -959,51 +783,6 @@ def load_groq_client():
 
 st.session_state.client = load_groq_client()
 
-# ── Per-user persistent storage ──────────────────────────────────────────────
-USER_STORE_ROOT = "faiss_store"
-
-def _user_dir(user_id: str) -> str:
-    safe_id = "".join(c for c in user_id if c.isalnum() or c in ("-", "_"))
-    path = os.path.join(USER_STORE_ROOT, safe_id)
-    os.makedirs(path, exist_ok=True)
-    return path
-
-def save_user_store():
-    user_dir = _user_dir(username)
-    if st.session_state.index is not None:
-        faiss.write_index(st.session_state.index, os.path.join(user_dir, "index.faiss"))
-        with open(os.path.join(user_dir, "chunks.pkl"), "wb") as f:
-            pickle.dump({
-                "chunks": st.session_state.chunks,
-                "pdf_names": st.session_state.pdf_names,
-            }, f)
-    else:
-        clear_user_store()
-
-def load_user_store():
-    user_dir = _user_dir(username)
-    index_path = os.path.join(user_dir, "index.faiss")
-    chunks_path = os.path.join(user_dir, "chunks.pkl")
-    if os.path.exists(index_path) and os.path.exists(chunks_path):
-        try:
-            st.session_state.index = faiss.read_index(index_path)
-            with open(chunks_path, "rb") as f:
-                data = pickle.load(f)
-                st.session_state.chunks = data.get("chunks", [])
-                st.session_state.pdf_names = data.get("pdf_names", [])
-        except Exception:
-            clear_user_store()
-
-def clear_user_store():
-    user_dir = _user_dir(username)
-    for fname in ("index.faiss", "chunks.pkl"):
-        fpath = os.path.join(user_dir, fname)
-        if os.path.exists(fpath):
-            os.remove(fpath)
-
-if not st.session_state.get("_store_loaded"):
-    load_user_store()
-    st.session_state._store_loaded = True
 
 def render_bullets(raw: str) -> str:
     raw = html_lib.escape(raw, quote=False)
@@ -1098,8 +877,6 @@ def process_pdf(uploaded_file):
 
         st.session_state.chunks.extend(tagged_chunks)
         st.session_state.pdf_names.append(name)
-
-        save_user_store()
 
         os.remove(save_path)
         slot.empty()
@@ -1205,13 +982,6 @@ with left:
     </div>
     """, unsafe_allow_html=True)
 
-    if st.button("⏻", key="logout_btn", help="Logout"):
-        authenticator.logout(location="unrendered", key="logout_unrendered")
-        st.session_state["authentication_status"] = None
-        st.session_state["name"] = None
-        st.session_state["username"] = None
-        st.rerun()
-
     if st.session_state.pdf_names:
         n = len(st.session_state.pdf_names)
         total_chunks = len(st.session_state.chunks)
@@ -1278,7 +1048,6 @@ with left:
             st.session_state.chunks       = []
             st.session_state.pdf_names    = []
             st.session_state.conversation = []
-            clear_user_store()
             st.rerun()
 
     st.markdown('<hr class="sb-divider">', unsafe_allow_html=True)
@@ -1373,3 +1142,6 @@ with right:
         run_answer(question.strip())
     elif submitted:
         st.warning("Please type a question first.")
+
+# Warm up after the page has been drawn, so the first upload does not wait as long
+load_embedding_model()
